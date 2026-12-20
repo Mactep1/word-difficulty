@@ -1,9 +1,11 @@
 """Parse source files without extracting archives to the filesystem."""
 
+import hashlib
 import io
 import posixpath
 import re
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree as ET
@@ -65,6 +67,8 @@ def _epub(data: bytes) -> list[Segment]:
             href = unquote(urlsplit(item.attrib["href"]).path)
             path = posixpath.normpath(posixpath.join(posixpath.dirname(opf_path), href))
             soup = BeautifulSoup(book.read(path), "html.parser")
+            heading = soup.find(["h1", "h2", "h3"])
+            title = _clean(heading.get_text(" ")) if heading else f"正文单元 {chapter}"
             for node in soup.select("script, style, nav, head"):
                 node.decompose()
             body = soup.body or soup
@@ -76,7 +80,10 @@ def _epub(data: bytes) -> list[Segment]:
                 node.insert_after("\n\n")
             for node in body.find_all("br"):
                 node.replace_with("\n")
-            result.extend(_paragraphs(body.get_text(), f"章节 {chapter} ({path})"))
+            result.extend(
+                replace(segment, section_id=path, section_title=title)
+                for segment in _paragraphs(body.get_text(), f"章节 {chapter} ({path})")
+            )
     return result
 
 
@@ -128,11 +135,13 @@ def _subtitles(data: bytes, suffix: str) -> list[Segment]:
             ):
                 pending = (ps, max(pe, end), f"{pt} {clean}", f"{pr}\n{raw}")
                 continue
-            result.append(Segment(pt, f"{_timestamp(ps)} → {_timestamp(pe)}", pr))
+            result.append(Segment(pt, f"{_timestamp(ps)} → {_timestamp(pe)}", pr, start_ms=ps))
         pending = (start, end, clean, raw)
     if pending:
         start, end, clean, raw = pending
-        result.append(Segment(clean, f"{_timestamp(start)} → {_timestamp(end)}", raw))
+        result.append(
+            Segment(clean, f"{_timestamp(start)} → {_timestamp(end)}", raw, start_ms=start)
+        )
     return result
 
 
@@ -188,4 +197,11 @@ def parse_document(name: str, data: bytes) -> Document:
         raise ParseError(f"解析失败，请检查文件是否损坏或格式是否正确：{exc}") from exc
     if not segments:
         raise ParseError("未提取到正文；扫描 PDF 需要先进行 OCR，空字幕或图片书籍无法直接分析。")
-    return Document(Path(name).name, segments, warnings)
+    source_name = Path(name).name
+    return Document(
+        source_name,
+        [replace(segment, source_file=source_name) for segment in segments],
+        warnings,
+        [source_name],
+        {source_name: hashlib.sha256(data).hexdigest()},
+    )

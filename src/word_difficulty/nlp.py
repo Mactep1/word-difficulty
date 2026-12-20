@@ -1,9 +1,10 @@
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 
 import spacy
 
-from .models import Document, Occurrence, Segment
+from .models import Document, Occurrence
 
 NLP_MODEL = "en_core_web_sm"
 NLP_RULE_VERSION = "2"
@@ -30,11 +31,11 @@ class EnglishAnalyzer:
         for segment in document.segments:
             # Bound spaCy memory usage for very long paragraphs without silently truncating them.
             parts = re.findall(r"[\s\S]{1,20000}(?:\s|$)|[\s\S]{1,20000}", segment.text)
-            chunks.extend(
-                Segment(p, segment.location, segment.raw_text) for p in parts if p.strip()
-            )
+            chunks.extend(replace(segment, text=p) for p in parts if p.strip())
         texts = (chunk.text for chunk in chunks)
-        for doc, chunk in zip(self.nlp.pipe(texts, batch_size=16), chunks, strict=True):
+        for chunk_index, (doc, chunk) in enumerate(
+            zip(self.nlp.pipe(texts, batch_size=16), chunks, strict=True)
+        ):
             for sent in doc.sents:
                 for token in sent:
                     surface = token.text
@@ -60,4 +61,9 @@ class EnglishAnalyzer:
                         token.idx - sent.start_char + len(surface),
                         chunk.location,
                         token.pos_ == "PROPN",
+                        chunk.source_file,
+                        chunk.section_id,
+                        chunk.section_title,
+                        chunk.start_ms,
+                        f"{chunk_index}:{sent.start_char}",
                     )
